@@ -5,8 +5,9 @@
 // length); on a flat roof s runs across, level. A field's u and v place its lower left corner on the face.
 
 import type { Building, Floor, RoofSection, RoofWindow, SolarField, Vec2 } from "./model.ts";
-import { outdoorGround, pointInPolygon } from "./model.ts";
+import { outdoorGround, pointInPolygon, polygonArea } from "./model.ts";
 import { generateWalls } from "./geometry/walls.ts";
+import { outlineGeometry } from "./roof-outline.ts";
 import { endRuns, sectionEnds, sectionFrame, sectionOverhang, sectionPolygon, sectionProfile, sectionTurn, turnPoint, type SectionTurn } from "./roof-sections.ts";
 
 const DEG = Math.PI / 180;
@@ -211,6 +212,8 @@ function sectionFaces(s: RoofSection, ov: { u0: number; u1: number; a: number; b
     if (s.points && s.points.length >= 3) return [{ ...face, rim: sectionPolygon(s, s.shape === "parapet" ? 0 : Math.max(0, Math.min(ov.a, ov.b, ov.u0, ov.u1))) }];
     return [turnFace(face, sectionTurn(s))];
   }
+  const own = outlineGeometry(s, ov);
+  if (own) return outlineFaces(s, own.planes, P);
   if (s.shape === "pent") return [slopeFace(`${s.id}:a`, s.id, "a", P(U0, -oa, pr.y(-oa)), P(U1, -oa, pr.y(-oa)), P(U0, fr.w + ob, pr.y(fr.w + ob)), s.pitch_a, () => [0, lu])];
   // a pyramid is a hip whose ridge has no length; half-hip and mansard place their modules like a gable; a
   // gable, hip or half-hip section may end differently at each end (#466)
@@ -246,6 +249,41 @@ function sectionFaces(s: RoofSection, ov: { u0: number; u1: number; a: number; b
     }
   }
   return out;
+}
+
+/** The planes of a section over its own outline (fork): one face per side, the largest where a side has several edges. */
+function outlineFaces(s: RoofSection, planes: NonNullable<ReturnType<typeof outlineGeometry>>["planes"], P: (u: number, v: number, y: number) => V3): RoofFace[] {
+  const sides = { a: "a", b: "b", u0: "c", u1: "d" } as const;
+  const best = new Map<string, { face: RoofFace; area: number }>();
+  for (const { edge, face } of planes) {
+    const pts = face.map(([u, v, y]) => P(u, v, y));
+    const [p, q] = [P(edge.p[0], edge.p[1], edge.eave), P(edge.q[0], edge.q[1], edge.eave)];
+    const up = unit(sub(P(edge.p[0] + edge.n[0], edge.p[1] + edge.n[1], edge.eave + (edge.rise ?? 0)), p));
+    // along the eave so that the face looks outwards, like the faces of a rectangular section
+    let along = unit(sub(q, p));
+    if (cross(up, along)[1] < 0) along = [-along[0], -along[1], -along[2]];
+    const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const flat = pts.map((c): Vec2 => [dot(sub(c, p), along), dot(sub(c, p), up)]);
+    const [u0, u1] = [Math.min(...flat.map((c) => c[0])), Math.max(...flat.map((c) => c[0]))];
+    const [s0, s1] = [Math.min(...flat.map((c) => c[1])), Math.max(...flat.map((c) => c[1]))];
+    if (u1 - u0 < 0.3 || s1 - s0 < 0.3) continue;
+    const at = (u: number, t: number): V3 => [p[0] + along[0] * u + up[0] * t, p[1] + along[1] * u + up[1] * t, p[2] + along[2] * u + up[2] * t];
+    const span = (t: number): [number, number] => {
+      const y = Math.min(s1 - 1e-6, Math.max(s0 + 1e-6, s0 + t));
+      const us: number[] = [];
+      flat.forEach((c, i) => {
+        const d = flat[(i + 1) % flat.length];
+        if (c[1] < y !== d[1] < y) us.push(c[0] + ((d[0] - c[0]) * (y - c[1])) / (d[1] - c[1]) - u0);
+      });
+      return us.length ? [Math.min(...us), Math.max(...us)] : [0, 0];
+    };
+    const side = sides[edge.side];
+    const pitch = (Math.atan(edge.rise ?? 0) * 180) / Math.PI;
+    const made: RoofFace = { ...slopeFace(`${s.id}:${side}`, s.id, "a", at(u0, s0), at(u1, s0), at(u0, s1), pitch, span), side };
+    const area = Math.abs(polygonArea(flat));
+    if (area > (best.get(side)?.area ?? 0)) best.set(side, { face: made, area });
+  }
+  return (["a", "b", "c", "d"] as const).flatMap((k) => best.get(k)?.face ?? []);
 }
 
 /**

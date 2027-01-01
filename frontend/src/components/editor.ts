@@ -43,7 +43,8 @@ import { deviceSensors, energySummary, flowSegments, gridPoint, hubPoint, invert
 import { CLIMATE_ATTRS, isPulseDrive, robotRoomSensor, slatTilt, TOGGLE_KINDS } from "../devices.ts";
 import { homeBuilding, OSM_COPYRIGHT, planMiddle, mapToPlan, SURROUND_RADII, turnMap, hiddenBuildings, mapCorners, ownOutline, surroundFloorId, atGroundLevel, ownUnderPlan } from "../surroundings.ts";
 import { loadOsm } from "../load-osm.ts";
-import { activeSections, sectionFloor, sectionOverhang, dormerParent, effectiveDormer, proposeDormer, sectionGeometry, floorOutline, polygonBox, headroomLines, ridgeHeight, sectionAbove, sectionCutsBelow, roofToSections, sectionFrame, sectionTurn, turnPoint, turnSectionAbout, wallTopUnder, mansardUpperPitch, MANSARD_UPPER_MIN, MANSARD_UPPER_MAX } from "../roof-sections.ts";
+import { outlineEdges, snapCorners } from "../roof-outline.ts";
+import { activeSections, sectionFloor, sectionOverhang, dormerParent, effectiveDormer, proposeDormer, sectionGeometry, sectionPolygon, floorOutline, polygonBox, headroomLines, ridgeHeight, sectionAbove, sectionCutsBelow, roofToSections, sectionFrame, sectionTurn, turnPoint, turnSectionAbout, wallTopUnder, mansardUpperPitch, MANSARD_UPPER_MIN, MANSARD_UPPER_MAX } from "../roof-sections.ts";
 import { bestFace, clampField, faceAt, faceCompass, fieldFace, fieldModules, GROUND, moveField, pointOnFace, proposeField, proposeGroundField, proposeWindow, proposeWallField, roofFaces, rowCounts, turnGroundField, fieldCenter, wallFaces, windowAsField, windowCorners, onFace, onField, rayOnFace, type RoofFace } from "../solar.ts";
 import type { SurfaceGrab, SurfaceRay } from "../viewer/viewer3d.ts";
 import { storedImageIds } from "../transfer.ts";
@@ -3725,6 +3726,21 @@ export class Fp3dEditor extends LitElement {
     this.updateRoofSection({ shape: "flat", points, ...polygonBox(points) });
   }
 
+  /** A gable or hip section gets corners of its own (fork): each on the outer wall corner next to it, free to drag from there. */
+  private followWalls(): void {
+    const sec = this.roofSection;
+    if (!sec || !this.isAdmin) return;
+    const floor = sectionFloor(this._doc, sec);
+    const [exterior, interior] = [this._doc.settings.wall_exterior, this._doc.settings.wall_interior];
+    const walls = floor ? generateWalls(floor.rooms, { exterior, interior }, floor.walls ?? []).walls.filter((w) => w.exterior && !w.free) : [];
+    const corners = sec.points && sec.points.length >= 3 ? sec.points : sectionPolygon(sec, 0);
+    const targets = walls.flatMap((w) => w.footprint);
+    const points = (snapCorners(corners, targets, 2.5) ?? corners).map(([x, z]) => [round(x), round(z)] as Vec2);
+    // corners that would make a dent give no roof: then the section's own corners, to drag by hand
+    const made = outlineEdges({ ...sec, points, ...polygonBox(points) }) ? points : corners.map(([x, z]) => [round(x), round(z)] as Vec2);
+    this.updateRoofSection({ points: made, rotation: null, pivot: null, ...polygonBox(made) });
+  }
+
   /** A dormer on a side of the selected section, in its middle; then the dormer is selected. */
   private addDormer(side: "a" | "b"): void {
     const parent = this.roofSection;
@@ -3789,7 +3805,7 @@ export class Fp3dEditor extends LitElement {
     return svg`<g class="fp3d-roof-layer">${sections.map((sec, i) => {
       const sel = sec.id === this._roofId;
       const fr = sectionFrame(sec);
-      const shape = sec.shape === "flat" && sec.points && sec.points.length >= 3 ? sec.points : null;
+      const shape = (sec.shape === "flat" || sec.shape === "gable" || sec.shape === "hip") && sec.points && sec.points.length >= 3 ? sec.points : null;
       // a dormer or cross gable shows as deep as it is drawn (its ridge meets the slope there)
       const parent = dormerParent(sections, sec);
       const dfr = parent ? sectionFrame(effectiveDormer(parent, sec)) : fr;
@@ -5005,6 +5021,13 @@ export class Fp3dEditor extends LitElement {
               ${sec.points ? html`<button class="fp3d-btn" @click=${() => set({ points: null })}>${this.t("roof_rect")}</button>` : nothing}
             </div>
             <p class="fp3d-sub">${this.t(sec.points ? "roof_points_hint" : "roof_outline_hint")}</p>`
+          : nothing}
+        ${(sec.shape === "gable" || sec.shape === "hip") && !sec.dormer && !sec.open && admin
+          ? html`<div class="fp3d-actions">
+                <button class="fp3d-btn" title=${this.t("roof_follow_hint")} @click=${() => this.followWalls()}>${this.t("roof_follow")}</button>
+                ${sec.points ? html`<button class="fp3d-btn" @click=${() => set({ points: null })}>${this.t("roof_rect")}</button>` : nothing}
+              </div>
+              <p class="fp3d-sub">${this.t(sec.points && !outlineEdges(sec) ? "roof_follow_dent" : "roof_follow_hint")}</p>`
           : nothing}
         <p class="fp3d-sub">${this.t("roof_ridge_height")}: ${this.m(ridgeHeight(sec), 2)} · ${this.t("roof_section_hint")}</p>
         ${admin

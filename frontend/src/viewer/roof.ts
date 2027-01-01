@@ -7,6 +7,7 @@ import { Color } from "three";
 import type { Building, Floor, RoofSection, SolarField, Vec2 } from "../model.ts";
 import { pointInPolygon, polygonArea } from "../model.ts";
 import { generateWalls, slopeTop } from "../geometry/walls.ts";
+import { outlineGeometry } from "../roof-outline.ts";
 import { coversIn, crossAsWing, cutHole, cutUnder, overhangTrim, lineOutside, meetLine, sectionCovers, sectionFloor, sectionsCut, dormerHoles, dormerParent, effectiveDormer, turnedDormer, offsetPolygon, sectionGeometry, sectionHeightAt, sectionPolygon, sectionFrame, sectionOverhang, sectionProfile, sectionUV, wingJunction, wingSection, type LocalCover, type Q, type SectionOverhang } from "../roof-sections.ts";
 import { ALWAYS, DEG, GeoBuffer, LineBuffer, pushPrism, shade } from "./geo.ts";
 import { fieldModules, roofFaces, roofFootprint, roofWindowRoom, windowCorners, type RoofFace } from "../solar.ts";
@@ -588,6 +589,20 @@ export function pushSection(
     const under = inWall && keep.length ? inWall(fr.at(p[0], p[1]), fr.at(q[0], q[1]), foot) : [];
     return under.length ? keep.flatMap(([t0, t1]) => raised(t0, t1, under, foot)) : keep.map(([t0, t1]): [number, number, number] => [t0, t1, foot]);
   };
+  // a section over its own outline: its walls stand under its own edges
+  const outline = outlineGeometry(s, ov);
+  for (const { edge, profile } of outline?.walls ?? []) {
+    const { p, q, n, len } = edge;
+    const sloped = edge.rise !== null;
+    if (sloped && edge.eave - THICK <= base + 0.02) continue;
+    const line: [number, number][] = sloped ? profile.map(([t, y]) => [t, y - THICK]) : profile;
+    for (const [t0, t1, foot] of pieces(p, q, [-n[0], -n[1]], sloped ? base : base - THICK)) {
+      const piece = clipProfileV(above(line, foot), t0 * len, t1 * len);
+      if (piece.length >= 3 && Math.abs(polygonArea(piece)) > 1e-6)
+        fan(piece.map(([t, y]) => P(p[0] + ((q[0] - p[0]) * t) / len, p[1] + ((q[1] - p[1]) * t) / len, y)), g, walls, foldOut(-n[0], -n[1]));
+    }
+  }
+  if (outline) return;
   for (const end of [0, 1] as const) {
     const profile = gableProfiles[end];
     if (!profile || (frontEnd !== null && frontEnd !== end)) continue;

@@ -4,6 +4,13 @@ All notable changes to NeonPlan 3D. The full notes in German and English are on 
 [releases page](https://github.com/Mastershort/neonplan3d/releases). Ideas and votes:
 [Discussions → Ideas](https://github.com/Mastershort/neonplan3d/discussions/categories/ideas).
 
+## 4.3.2-13rue.1
+
+Additions of this fork (branch `13rue`), on top of 4.3.2.
+
+### Added
+- **Roof sections: gable and hipped roofs follow walls that are not at right angles.** "Follow the walls" in the editor moves the corners of a roof section onto the outer walls; the corners can be dragged too. Every eave then runs along its wall, each side with its own plane. "Back to the rectangle" undoes it.
+
 ## 4.3.2
 
 Six fixes from your reports: apartment blocks in the surroundings, very large plans and backups, roof sections over a garage, the tall designer radiator, picture rules on live screens and tree shadows on snow.
