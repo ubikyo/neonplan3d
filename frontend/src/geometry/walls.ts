@@ -6,7 +6,7 @@
 // edges and T-junctions work. Wall ends are mitred at every node by intersecting the face lines of
 // neighbouring walls.
 
-import type { FreeWall, Opening, Room, Vec2 } from "../model.ts";
+import type { FreeWall, Opening, Room, Vec2, WallAlign } from "../model.ts";
 import { pointInPolygon, signedArea } from "../model.ts";
 
 export interface WallSource {
@@ -27,6 +27,8 @@ export interface Wall {
   /** Distance of the right face (normal (dz, -dx)) from the line a-b. */
   right: number;
   exterior: boolean;
+  /** Its side of the line was set by hand (wall_aligns). */
+  aligned?: boolean;
   /** Room on the left / right side of a -> b. Exterior walls have their room on the left. */
   roomLeft: string | null;
   roomRight: string | null;
@@ -85,6 +87,7 @@ interface Segment {
 
 interface Draft {
   free?: string;
+  aligned?: boolean;
   height?: number;
   slope?: WallSlope;
   a: number;
@@ -109,6 +112,20 @@ const unit = (p: Vec2): Vec2 => {
 };
 const leftNormal = (d: Vec2): Vec2 => [-d[1], d[0]];
 const rightNormal = (d: Vec2): Vec2 => [d[1], -d[0]];
+
+/** The same setting seen from the room on the other side of the wall. */
+export const flipAlign = (a: WallAlign): WallAlign => (a === "in" ? "out" : a === "out" ? "in" : a);
+
+/** How far a wall `t` thick reaches from its line: to the side it is seen from, and to the far side. */
+export const alignSides = (a: WallAlign, t: number): [number, number] => (a === "in" ? [t, 0] : a === "out" ? [0, t] : [t / 2, t / 2]);
+
+/** The two faces of a free wall from its line, seen from a to b: left ((-dz, dx), as in Wall) and right. */
+export function freeWallFaces(w: Pick<FreeWall, "thickness" | "align">, interior: number): { left: number; right: number } {
+  const t = w.thickness ?? interior;
+  // the plan's z runs downwards: the left of someone walking from a to b is the wall's right normal
+  const [left, right] = alignSides(w.align === "right" ? "in" : w.align === "left" ? "out" : "center", t);
+  return { left, right };
+}
 
 export function generateWalls(rooms: readonly Room[], options: WallOptions, free: readonly FreeWall[] = []): WallResult {
   const eps = options.eps ?? 0.005;
@@ -227,6 +244,11 @@ export function generateWalls(rooms: readonly Room[], options: WallOptions, free
     const ts = list.map((s) => rooms.find((r) => r.id === s.room)?.wall_thickness?.[s.edge]).filter((t): t is number => typeof t === "number" && t > 0);
     return ts.length ? Math.max(...ts) : undefined;
   };
+  // the side of the line set by hand, seen from the first segment's room; its own setting goes before its neighbour's
+  const alignOf = (list: Segment[]): WallAlign | undefined => {
+    const [own, other] = list.map((s) => rooms.find((r) => r.id === s.room)?.wall_aligns?.[s.edge]);
+    return own ?? (other ? flipAlign(other) : undefined);
+  };
   // a sloping wall (D569): set on one of its room edges, as a line in the plan with its two heights
   const slopeOf = (list: Segment[]): WallSlope | undefined => {
     for (const s of list) {
@@ -261,12 +283,14 @@ export function generateWalls(rooms: readonly Room[], options: WallOptions, free
       continue;
     }
     if (partner) {
-      const t = thickOf([first, partner]) ?? options.interior;
+      const align = alignOf([first, partner]);
+      const [left, right] = alignSides(align ?? "center", thickOf([first, partner]) ?? options.interior);
       drafts.push({
         a: first.u,
         b: first.v,
-        left: t / 2,
-        right: t / 2,
+        left,
+        right,
+        ...(align ? { aligned: true } : {}),
         exterior: false,
         roomLeft: first.room,
         roomRight: partner.room,
@@ -274,11 +298,14 @@ export function generateWalls(rooms: readonly Room[], options: WallOptions, free
         ...withSlope([first, partner]),
       });
     } else {
+      const align = alignOf([first]);
+      const [left, right] = alignSides(align ?? "out", thickOf([first]) ?? options.exterior);
       drafts.push({
         a: first.u,
         b: first.v,
-        left: 0,
-        right: thickOf([first]) ?? options.exterior,
+        left,
+        right,
+        ...(align ? { aligned: true } : {}),
         exterior: true,
         roomLeft: first.room,
         roomRight: null,
@@ -292,24 +319,29 @@ export function generateWalls(rooms: readonly Room[], options: WallOptions, free
   // the room they share, instead of standing half its thickness into that room (#179)
   const dir = (d: Draft): Vec2 => unit(sub(verts[d.b], verts[d.a]));
   for (const d of drafts) {
-    if (d.exterior || d.free) continue;
+    if (d.exterior || d.free || d.aligned) continue;
     const sides = new Set<"left" | "right">();
+    // how far the outer wall's inner face stands inside its line (0 unless it was set by hand)
+    let face = 0;
     for (const node of [d.a, d.b]) {
       for (const e of drafts) {
         if (!e.exterior || e.free || (e.a !== node && e.b !== node)) continue;
         if (Math.abs(cross(dir(d), dir(e))) > 1e-6) continue;
         if (e.roomLeft === d.roomLeft) sides.add("left");
         else if (e.roomLeft === d.roomRight) sides.add("right");
+        else continue;
+        face = e.left;
       }
     }
     if (sides.size !== 1) continue;
     const t = d.left + d.right;
+    face = Math.min(face, t);
     if (sides.has("left")) {
-      d.left = 0;
-      d.right = t;
+      d.left = face;
+      d.right = t - face;
     } else {
-      d.left = t;
-      d.right = 0;
+      d.left = t - face;
+      d.right = face;
     }
   }
 
@@ -321,7 +353,7 @@ export function generateWalls(rooms: readonly Room[], options: WallOptions, free
   for (let again = true; again; ) {
     again = false;
     for (const d of drafts) {
-      if (d.exterior || d.free || shifted.has(d) || d.left !== d.right || d.left <= 0) continue;
+      if (d.exterior || d.free || d.aligned || shifted.has(d) || d.left !== d.right || d.left <= 0) continue;
       const asked = new Set<1 | -1>();
       for (const node of [d.a, d.b]) {
         // the walls going on in line at this end: one of them moved, and none standing in the middle beside it
@@ -349,12 +381,11 @@ export function generateWalls(rooms: readonly Room[], options: WallOptions, free
     if (ia === ib) return;
     const mid: Vec2 = [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2];
     const room = rooms.find((r) => r.points.length >= 3 && pointInPolygon(mid, r.points))?.id ?? null;
-    const half = (w.thickness ?? options.interior) / 2;
     const height = typeof w.height === "number" && w.height > 0 ? w.height : undefined;
     // a sloping free wall (#834): the same slope as a room edge's, from end a to end b
     const sl = w.slope;
     const slope: WallSlope | undefined = sl ? { p: [w.a[0], w.a[1]], q: [w.b[0], w.b[1]], h0: Math.max(0.05, sl[0]), h1: Math.max(0.05, sl[1]) } : undefined;
-    drafts.push({ free: w.id, a: ia, b: ib, left: half, right: half, exterior: false, roomLeft: room, roomRight: room, sources: [], ...(slope ? { height: Math.max(slope.h0, slope.h1), slope } : { height }) });
+    drafts.push({ free: w.id, a: ia, b: ib, ...freeWallFaces(w, options.interior), exterior: false, roomLeft: room, roomRight: room, sources: [], ...(slope ? { height: Math.max(slope.h0, slope.h1), slope } : { height }) });
   });
 
   // 5. merge collinear runs through nodes where nothing else meets (never across a split point)
@@ -381,6 +412,7 @@ export function generateWalls(rooms: readonly Room[], options: WallOptions, free
       sources: w.sources,
       footprint,
       ...(w.free ? { free: w.free } : {}),
+      ...(w.aligned ? { aligned: true } : {}),
       ...(w.height !== undefined ? { height: w.height } : {}),
       ...(w.slope ? { slope: w.slope } : {}),
     };
@@ -431,6 +463,7 @@ function mergeCollinear(drafts: Draft[], verts: Vec2[], fixed: ReadonlySet<numbe
         !!w1.slope ||
         !!w2.slope ||
         w1.exterior !== w2.exterior ||
+        w1.aligned !== w2.aligned ||
         w1.roomLeft !== w2.roomLeft ||
         w1.roomRight !== w2.roomRight ||
         Math.abs(w1.left - w2.left) > 1e-9 ||
@@ -587,8 +620,7 @@ export function freeWallRoomLeft(wall: Pick<Wall, "a" | "b" | "left" | "right">,
 export function freeOpeningTurned(o: Pick<Opening, "wall">, rooms: readonly Room[], free: readonly FreeWall[], interior: number): boolean {
   const w = o.wall ? free.find((x) => x.id === o.wall) : undefined;
   if (!w || Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) < 0.05) return false;
-  const half = (w.thickness ?? interior) / 2;
-  return freeWallRoomLeft({ a: w.a, b: w.b, left: half, right: half }, rooms) === false;
+  return freeWallRoomLeft({ a: w.a, b: w.b, ...freeWallFaces(w, interior) }, rooms) === false;
 }
 
 /**

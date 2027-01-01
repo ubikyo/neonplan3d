@@ -48,9 +48,8 @@ export function isConvex(p: readonly Vec2[]): boolean {
 
 const area = (p: readonly Vec2[]) => (p.length >= 3 ? Math.abs(polygonArea(p as Vec2[])) : 0);
 
-/** How far a room wall reaches into the room on the room's side (0 for an exterior wall). */
+/** How far a room wall reaches into the room on the room's side (0 for an exterior wall outside its line). */
 function intrusion(w: Wall, roomId: string): number {
-  if (w.exterior) return 0;
   return w.roomLeft === roomId ? w.left : w.roomRight === roomId ? w.right : 0;
 }
 
@@ -62,7 +61,10 @@ export function netRoomArea(room: Room, floor: Floor, options: WallOptions): num
   let net = drawn;
   const own = walls.filter((w) => !w.free && (w.roomLeft === room.id || w.roomRight === room.id));
   for (const w of walls) {
-    const mid: Vec2 = [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2];
+    const wl = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) || 1;
+    // the middle of the wall itself: one set to a side of its line stands beside it
+    const off = (w.free ? w.left - w.right : 0) / 2 / wl;
+    const mid: Vec2 = [(w.a[0] + w.b[0]) / 2 - (w.b[1] - w.a[1]) * off, (w.a[1] + w.b[1]) / 2 + (w.b[0] - w.a[0]) * off];
     if (w.free ? !pointInPolygon(mid, room.points) : !own.includes(w)) continue;
     net -= area(clipConvex(room.points, w.footprint));
     if (!w.free) continue;

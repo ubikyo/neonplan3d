@@ -5529,7 +5529,7 @@ export class FloorplanViewer {
     const gx = Math.round((p[0] + g.offset[0]) / grid) * grid;
     const gz = Math.round((p[1] + g.offset[1]) / grid) * grid;
     // the whole piece stays in its room: pushed against a wall it stops there
-    [g.x, g.z] = f ? clampIntoRoom(fv.floor, f, gx, gz, this.building?.settings.wall_interior ?? 0) : [gx, gz];
+    [g.x, g.z] = f ? clampIntoRoom(fv.floor, f, gx, gz, this.building?.settings ?? 0) : [gx, gz];
     g.moved = true;
     this.updateGhost();
     this.invalidate();

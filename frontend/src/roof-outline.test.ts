@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { emptyBuilding, newFloor, polygonArea, type Room, type RoofSection, type Vec2 } from "./model.ts";
-import { outlineEdges, outlineGeometry, snapCorners } from "./roof-outline.ts";
+import { outlineEdges, outlineGeometry, cornersOnOutline, snapCorners } from "./roof-outline.ts";
 import { onSection, polygonBox, ridgeHeight, roofUnderAt, ROOF_THICK, sectionCovers, sectionGeometry, sectionHeightAt, sectionUV } from "./roof-sections.ts";
 import { roofFaces } from "./solar.ts";
 import { buildRoof } from "./viewer/roof.ts";
@@ -132,4 +132,12 @@ test("corners snap to the nearest wall corner, each taken once", () => {
   assert.deepEqual(snapCorners([[0, 0], [10, 0]], [[0.3, 0], [9, 1], [30, 30]], 2), [[0.3, 0], [9, 1]]);
   assert.equal(snapCorners([[0, 0]], [[5, 5]], 2), null);
   assert.deepEqual(snapCorners([[0, 0], [1, 0]], [[0.4, 0]], 2), [[0.4, 0], [1, 0]]);
+});
+
+test("corners go to the outline's real corners, past a slight bend, or straight onto a wall", () => {
+  const outline: [number, number][] = [[0, 0], [10, 0], [10.5, 2], [11.99, 8], [0, 8]];
+  assert.deepEqual(cornersOnOutline([[0.5, 0.5], [10.6, 1.5], [11, 7], [0.3, 7.8]], outline, 2.5), [[0, 0], [10, 0], [11.99, 8], [0, 8]]);
+  // no corner within reach: square onto the nearest wall; none near at all: it stays
+  assert.deepEqual(cornersOnOutline([[5, 0.4]], outline, 2), [[5, 0]]);
+  assert.deepEqual(cornersOnOutline([[5, 40]], outline, 2), [[5, 40]]);
 });

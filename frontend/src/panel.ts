@@ -611,7 +611,7 @@ export class Floorplan3dPanel extends LitElement {
 
   private moveFurniture(e: CustomEvent<{ id: string; x: number; z: number }>): void {
     const { id, x, z } = e.detail;
-    const wall = this.data.building?.settings.wall_interior ?? 0.12;
+    const wall = this.data.building?.settings ?? 0.12;
     this.editFurniture(id, (f, floor) => {
       // the item stays in its room (no dragging through walls) …
       const [nx, nz] = keepInRoom(floor, f.x, f.z, x, z);

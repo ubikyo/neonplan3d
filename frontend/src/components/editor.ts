@@ -16,7 +16,7 @@ import { furnitureSymbol } from "./furniture2d.ts";
 import { clipConvex, netRoomArea } from "../geometry/area.ts";
 import { areaText, formatImperial, lengthText, lengthUnit, parseLength, unitLabel, type LengthUnit } from "../units.ts";
 import { closeGaps, straightenEdges, suggestedThickness } from "../geometry/gaps.ts";
-import { clampIntoRoom, keepInRoom, NEIGHBOUR_SNAP, sharedEdge, snapToNeighbours, snapToWall } from "../geometry/snap.ts";
+import { alignedFace, clampIntoRoom, keepInRoom, NEIGHBOUR_SNAP, sharedEdge, snapToNeighbours, snapToWall } from "../geometry/snap.ts";
 import { cornerPoint, nearestOnPath, onWall, pipePath, type P3 } from "../geometry/runs.ts";
 import { connectionsAt, laidPipe, nearestOnOutline, planConnection, poolNodeAt, runLead, runsOnWall, splitPipe, type Connection, type ConnectVia, type WallRun } from "../pool-runs.ts";
 import { devicePorts, FILTER_VALVES, jointPortAt, jointPorts, nodePart, poolPortFlow, portFlow, splitNode, type PortName } from "../pool-ports.ts";
@@ -43,7 +43,7 @@ import { deviceSensors, energySummary, flowSegments, gridPoint, hubPoint, invert
 import { CLIMATE_ATTRS, isPulseDrive, robotRoomSensor, slatTilt, TOGGLE_KINDS } from "../devices.ts";
 import { homeBuilding, OSM_COPYRIGHT, planMiddle, mapToPlan, SURROUND_RADII, turnMap, hiddenBuildings, mapCorners, ownOutline, surroundFloorId, atGroundLevel, ownUnderPlan } from "../surroundings.ts";
 import { loadOsm } from "../load-osm.ts";
-import { outlineEdges, snapCorners } from "../roof-outline.ts";
+import { outlineEdges, cornersOnOutline } from "../roof-outline.ts";
 import { activeSections, sectionFloor, sectionOverhang, dormerParent, effectiveDormer, proposeDormer, sectionGeometry, sectionPolygon, floorOutline, polygonBox, headroomLines, ridgeHeight, sectionAbove, sectionCutsBelow, roofToSections, sectionFrame, sectionTurn, turnPoint, turnSectionAbout, wallTopUnder, mansardUpperPitch, MANSARD_UPPER_MIN, MANSARD_UPPER_MAX } from "../roof-sections.ts";
 import { bestFace, clampField, faceAt, faceCompass, fieldFace, fieldModules, GROUND, moveField, pointOnFace, proposeField, proposeGroundField, proposeWindow, proposeWallField, roofFaces, rowCounts, turnGroundField, fieldCenter, wallFaces, windowAsField, windowCorners, onFace, onField, rayOnFace, type RoofFace } from "../solar.ts";
 import type { SurfaceGrab, SurfaceRay } from "../viewer/viewer3d.ts";
@@ -54,6 +54,8 @@ import { type CarLinks, type Background, OUTDOOR_TOP, sidelightLayout, DEFAULT_W
   syncCameraLooks,
   furnitureFootprint,
   type FreeWall,
+  type WallAlign,
+  WALL_ALIGNS,
   poolDepth,
   poolSunken,
   poolHeight,
@@ -68,7 +70,7 @@ import { type CarLinks, type Background, OUTDOOR_TOP, sidelightLayout, DEFAULT_W
   zonesOf,
 } from "../model.ts";
 import { furnishRoom, PACKAGES, type PackageId } from "../packages.ts";
-import { edgeReach, freeOpeningTurned, generateWalls, locateOpening, openingHost, pointOnRoomEdge, type Wall, type WallSource } from "../geometry/walls.ts";
+import { edgeReach, flipAlign, freeOpeningTurned, generateWalls, locateOpening, openingHost, pointOnRoomEdge, type Wall, type WallSource } from "../geometry/walls.ts";
 import { formatNumber, languageReady, loadLanguage, translate, type I18nKey } from "../i18n.ts";
 import { canCleanArea, vacuumForArea } from "../room-actions.ts";
 import { iconPath } from "../icons.ts";
@@ -1207,7 +1209,7 @@ export class Fp3dEditor extends LitElement {
   /** Furnishing in the 3D pane: the item moved there is moved in the draft (undoable, saved with the plan). */
   private onFurnitureMoved3d(e: CustomEvent<{ id: string; x: number; z: number }>): void {
     const { id, x, z } = e.detail;
-    const wall = this._doc.settings.wall_interior;
+    const wall = this._doc.settings;
     // a part of a block (or of a multi selection) takes the others along by the same step
     const sel = this._wallView ? this.wallSelection() : this._furnitureId ? this.selection() : [];
     const together = sel.includes(id) && sel.length > 1 ? sel : [];
@@ -2215,6 +2217,7 @@ export class Fp3dEditor extends LitElement {
           // both halves of the split edge keep its wall height
           if (target.wall_heights) target.wall_heights.splice(i + 1, 0, target.wall_heights[i] ?? null);
           if (target.wall_thickness) target.wall_thickness.splice(i + 1, 0, target.wall_thickness[i] ?? null);
+          if (target.wall_aligns) target.wall_aligns.splice(i + 1, 0, target.wall_aligns[i] ?? null);
           const first = Math.hypot(mid[0] - a[0], mid[1] - a[1]);
           if (target.wall_slopes) {
             const sl = target.wall_slopes[i] ?? null;
@@ -3243,6 +3246,8 @@ export class Fp3dEditor extends LitElement {
       this.updateFreeWall({ color: hex });
       if (hex) this.showWallColours();
     };
+    // the side of its line it stands on, shown as the way it moves in the plan
+    const arrow = (side: 1 | -1) => "→↘↓↙←↖↑↗"[(Math.round(Math.atan2(-side * (w.b[0] - w.a[0]), side * (w.b[1] - w.a[1])) / (Math.PI / 4)) + 8) % 8];
     return html`<section>
       <div class="fp3d-h3row"><h3>${this.t("free_wall")}</h3>${this.fixButton("wall", w.id)}</div>
       <div class="fp3d-form">
@@ -3250,6 +3255,14 @@ export class Fp3dEditor extends LitElement {
         <p class="fp3d-sub fp3d-wide">${this.t("wall_pos_hint")}</p>
         ${this.len(this.t("wall_length"), length, setLength, 0.01, 0.1)}
         ${this.len(this.t("wall_thickness"), w.thickness ?? this._doc.settings.wall_interior, (v) => this.updateFreeWall({ thickness: Math.min(1, Math.max(0.02, v)) }), 0.01, 0.02)}
+        <label class="fp3d-field fp3d-wide" title=${this.t("free_wall_align_hint")}
+          >${this.t("wall_align")}
+          <select ?disabled=${!admin} @change=${(e: Event) => this.updateFreeWall({ align: ((e.target as HTMLSelectElement).value || null) as FreeWall["align"] })}>
+            <option value="" ?selected=${!w.align}>${this.t("wall_align_center")}</option>
+            <option value="left" ?selected=${w.align === "left"}>${this.t("wall_align_side", { d: arrow(1) })}</option>
+            <option value="right" ?selected=${w.align === "right"}>${this.t("wall_align_side", { d: arrow(-1) })}</option>
+          </select></label
+        >
         ${slope
           ? html`${this.len(this.t("wall_slope_start", { n: 1 }), slope[0], (v) => setSlope([v, slope[1]]), 0.05, 0.05)}
             ${this.len(this.t("wall_slope_end", { n: 2 }), slope[1], (v) => setSlope([slope[0], v]), 0.05, 0.05)}`
@@ -3732,10 +3745,9 @@ export class Fp3dEditor extends LitElement {
     if (!sec || !this.isAdmin) return;
     const floor = sectionFloor(this._doc, sec);
     const [exterior, interior] = [this._doc.settings.wall_exterior, this._doc.settings.wall_interior];
-    const walls = floor ? generateWalls(floor.rooms, { exterior, interior }, floor.walls ?? []).walls.filter((w) => w.exterior && !w.free) : [];
+    const outline = floor ? (floorOutline(floor.rooms, floor.walls ?? [], exterior, interior, false, true) ?? floorOutline(floor.rooms, floor.walls ?? [], exterior, interior, true, true)) : null;
     const corners = sec.points && sec.points.length >= 3 ? sec.points : sectionPolygon(sec, 0);
-    const targets = walls.flatMap((w) => w.footprint);
-    const points = (snapCorners(corners, targets, 2.5) ?? corners).map(([x, z]) => [round(x), round(z)] as Vec2);
+    const points = (outline ? cornersOnOutline(corners, outline, 2.5) : corners).map(([x, z]) => [round(x), round(z)] as Vec2);
     // corners that would make a dent give no roof: then the section's own corners, to drag by hand
     const made = outlineEdges({ ...sec, points, ...polygonBox(points) }) ? points : corners.map(([x, z]) => [round(x), round(z)] as Vec2);
     this.updateRoofSection({ points: made, rotation: null, pivot: null, ...polygonBox(made) });
@@ -4823,7 +4835,7 @@ export class Fp3dEditor extends LitElement {
     }
     const item: Furniture = { id: uid("furniture"), type, x: round(x), z: round(z), rotation: 0, w, d, h, variant: null };
     // against the nearest wall of its room, like furniture snapping to a wall
-    const snapped = room ? snapToWall({ ...floor, furniture: [...floor.furniture, item] }, item, this._doc.settings.wall_interior) : null;
+    const snapped = room ? snapToWall({ ...floor, furniture: [...floor.furniture, item] }, item, this._doc.settings) : null;
     if (snapped) Object.assign(item, { x: round(snapped.x), z: round(snapped.z), rotation: snapped.rotation });
     this.change((_, f) => f.furniture.push(item));
     this.selectItem("furniture", item.id);
@@ -5552,7 +5564,7 @@ export class Fp3dEditor extends LitElement {
    * stands sideways), flush with the wall face. Null when no wall is close enough.
    */
   private snapToWall(f: Furniture): { x: number; z: number; rotation: number } | null {
-    return this.floor ? snapToWall(this.floor, f, this._doc.settings.wall_interior) : null;
+    return this.floor ? snapToWall(this.floor, f, this._doc.settings) : null;
   }
 
   private updateFurniture(patch: Partial<Furniture>): void {
@@ -5844,6 +5856,7 @@ export class Fp3dEditor extends LitElement {
       // the edge starting at the removed corner goes away; the one before it keeps its height
       if (target.wall_heights) target.wall_heights.splice(index, 1);
       if (target.wall_thickness) target.wall_thickness.splice(index, 1);
+      if (target.wall_aligns) target.wall_aligns.splice(index, 1);
       if (target.wall_slopes) {
         target.wall_slopes.splice(index, 1);
         target.wall_slopes[(index - 1 + target.points.length) % target.points.length] = null;
@@ -7203,10 +7216,55 @@ export class Fp3dEditor extends LitElement {
     })}`;
   }
 
+  /** How far the wall of a room's edge reaches into the room, from the line it was drawn with. */
+  private wallFace(floor: Floor, room: Room, frame: WallFrame): number {
+    return alignedFace(floor, room, frame.a, frame.b, this._doc.settings) ?? (sharedEdge(floor, room.id, frame.a, frame.b) ? this._doc.settings.wall_interior / 2 : 0);
+  }
+
+  /** The side of its line a room's wall stands on, as set in this room or in the one behind it; null = automatic. */
+  private edgeAlign(room: Room, edge: number): WallAlign | null {
+    const own = room.wall_aligns?.[edge];
+    if (own) return own;
+    for (const s of this.edgeSources(room, edge)) {
+      const other = s.room_id === room.id ? null : this.floor?.rooms.find((r) => r.id === s.room_id)?.wall_aligns?.[s.edge];
+      if (other) return flipAlign(other);
+    }
+    return null;
+  }
+
+  /** Sets that side for some of a room's walls; a wall shared with another room is set here only, so the two never disagree. */
+  private setEdgeAligns(room: Room, edges: readonly number[], align: WallAlign | null): void {
+    if (!this.isAdmin) return;
+    const shared = edges.flatMap((e) => this.edgeSources(room, e)).filter((s) => s.room_id !== room.id);
+    this.change((_, f) => {
+      const put = (id: string, edge: number, v: WallAlign | null) => {
+        const r = f.rooms.find((x) => x.id === id);
+        if (!r || (v === null && !r.wall_aligns)) return;
+        const list = Array.from({ length: r.points.length }, (_x, i) => r.wall_aligns?.[i] ?? null);
+        list[edge] = v;
+        r.wall_aligns = list.some(Boolean) ? list : undefined;
+      };
+      for (const s of shared) put(s.room_id, s.edge, null);
+      for (const e of edges) put(room.id, e, align);
+    });
+  }
+
+  private renderAlign(value: WallAlign | null | undefined, set: (v: WallAlign | null) => void) {
+    return html`<label class="fp3d-field fp3d-wide" title=${this.t("wall_align_hint")}
+      >${this.t("wall_align")}
+      <select ?disabled=${!this.isAdmin} @change=${(e: Event) => set(((e.target as HTMLSelectElement).value || null) as WallAlign | null)}>
+        ${value === undefined ? html`<option value="mixed" disabled ?selected=${true}>–</option>` : nothing}
+        <option value="" ?selected=${value === null}>${this.t("wall_align_auto")}</option>
+        ${WALL_ALIGNS.map((a) => html`<option value=${a} ?selected=${value === a}>${this.t(`wall_align_${a}`)}</option>`)}
+      </select></label
+    >`;
+  }
+
   /** Height list per wall of a room in the room form (always open); hovering a row lights the wall up. */
   private renderEdgeHeights(room: Room) {
     const H = this.floor!.height;
     const n = room.points.length;
+    const aligns = room.points.map((_, i) => this.edgeAlign(room, i));
     // which edges are outer walls (their default thickness is the exterior one)
     const s = this._doc.settings;
     const outer = new Set<number>();
@@ -7245,6 +7303,9 @@ export class Fp3dEditor extends LitElement {
         ${WALL_SWATCHES.map(([de, en, hex]) => html`<button class="fp3d-swatch" title=${(this.hass?.language ?? "en").startsWith("de") ? de : en} style="background:${hex}" ?disabled=${!this.isAdmin} @click=${() => setAllColours(hex)}></button>`)}
       </div>
       <p class="fp3d-sub">${this.t("wall_colors_hint")}</p>
+      <h4>${this.t("wall_align_all")}</h4>
+      ${this.renderAlign(aligns.every((a) => a === aligns[0]) ? aligns[0] : undefined, (v) => this.setEdgeAligns(room, room.points.map((_, i) => i), v))}
+      <p class="fp3d-sub">${this.t("wall_align_hint")}</p>
       ${room.points.flatMap((a, i) => {
         const b = room.points[(i + 1) % n];
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -7306,7 +7367,7 @@ export class Fp3dEditor extends LitElement {
                     setThick(i, Math.abs(t - def) < 0.0005 ? null : t);
                   }, 0.01, 0.02)}
                   ${this.isAdmin && room.wall_thickness?.[i] != null ? html`<button class="fp3d-btn" title=${this.t("wall_thickness_reset")} @click=${() => setThick(i, null)}>↺</button>` : nothing}</span
-                >`
+                >${this.renderAlign(aligns[i], (v) => this.setEdgeAligns(room, [i], v))}`
               : nothing}
             ${part !== undefined && part > 0 && (room.wall_splits?.[i] ?? []).some((d) => Math.abs(d - starts[part]) < 1e-3)
               ? html`<span class="fp3d-wide fp3d-split-row"
@@ -7955,7 +8016,7 @@ export class Fp3dEditor extends LitElement {
 
   /** Turns a piece in the wall view; turned against a wall it is pushed back into the room. */
   private turnOnWall(id: string, rotation: number): void {
-    const wall = this._doc.settings.wall_interior;
+    const wall = this._doc.settings;
     this.change((_, floor) => {
       const m = floor.furniture.find((x) => x.id === id);
       if (!m) return;
@@ -8344,7 +8405,7 @@ export class Fp3dEditor extends LitElement {
           key: `${room.id}|${v.edge}`,
           L,
           H,
-          gap: (sharedEdge(floor, room.id, frame.a, frame.b) ? this._doc.settings.wall_interior / 2 : 0) + RUN_GAP,
+          gap: this.wallFace(floor, room, frame) + RUN_GAP,
           runs: runsOnWall(frame, (pool.pool?.pipes ?? []).filter((q) => q.floor_id === floor.id), poolNodeAt(this._doc, floor, pool)),
           pool,
           pt: (e: PointerEvent) => {
@@ -8794,7 +8855,7 @@ export class Fp3dEditor extends LitElement {
         s0 = t;
         break;
       }
-    const face = sharedEdge(floor, room.id, frame.a, frame.b) ? this._doc.settings.wall_interior / 2 : 0;
+    const face = this.wallFace(floor, room, frame);
     const [x, z] = fromWall(frame, s0 + w / 2, face + d / 2 + 0.01);
     const rotation = Math.round((((Math.atan2(-frame.n[0], frame.n[1]) * 180) / Math.PI) % 360 + 360) % 360);
     const item: Furniture = { id: uid("furniture"), type, x: round(x), z: round(z), rotation, w, d, h, variant: null };
@@ -8810,7 +8871,7 @@ export class Fp3dEditor extends LitElement {
     const gw = gap.s1 - gap.s0;
     let [w, d, h] = furnitureSize(type);
     if (WALL_FIT.has(type) && (w > gw + 0.005 || gw - w < 0.1)) w = Math.round(gw * 1000) / 1000;
-    const face = sharedEdge(floor, room.id, frame.a, frame.b) ? this._doc.settings.wall_interior / 2 : 0;
+    const face = this.wallFace(floor, room, frame);
     const sMid = gap.s0 + Math.min(w, gw) / 2;
     const [x, z] = fromWall(frame, sMid, face + d / 2 + 0.01);
     const rotation = Math.round((((Math.atan2(-frame.n[0], frame.n[1]) * 180) / Math.PI) % 360 + 360) % 360);

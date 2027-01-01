@@ -4,6 +4,14 @@ All notable changes to NeonPlan 3D. The full notes in German and English are on 
 [releases page](https://github.com/Mastershort/neonplan3d/releases). Ideas and votes:
 [Discussions → Ideas](https://github.com/Mastershort/neonplan3d/discussions/categories/ideas).
 
+## 4.3.2-13rue.2
+
+### Added
+- **Walls: choose the side of the line a wall stands on.** "Wall position" in the wall settings of a room – automatic, inside, centred or outside, for all its walls at once or for each one – and for a free wall the side it stands on. Automatic stays as it was: outer walls outside the line, walls between two rooms centred.
+
+### Changed
+- **"Follow the walls" on a roof section** goes to the outer corners of the house only, not to an inner wall face.
+
 ## 4.3.2-13rue.1
 
 Additions of this fork (branch `13rue`), on top of 4.3.2.

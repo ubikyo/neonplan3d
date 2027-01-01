@@ -229,6 +229,14 @@ def test_sloping_walls_keep_two_heights_per_edge() -> None:
         ROOM_SCHEMA({**ROOM, "wall_slopes": [[1.0]]})
 
 
+def test_wall_aligns_take_known_sides_only() -> None:
+    """The side of its line a wall stands on: one per edge, or None for automatic."""
+    room = {**ROOM, "wall_aligns": ["in", "center", "out", None]}
+    assert ROOM_SCHEMA(room)["wall_aligns"] == ["in", "center", "out", None]
+    with pytest.raises(vol.Invalid):
+        ROOM_SCHEMA({**ROOM, "wall_aligns": ["middle"]})
+
+
 def test_free_wall_keeps_its_slope() -> None:
     """A free wall may slope from end a to end b (#834); without one it stays as it was."""
     wall = {"id": "w1", "a": [0, 0], "b": [3, 0]}

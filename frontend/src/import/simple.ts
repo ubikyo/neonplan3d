@@ -116,7 +116,7 @@ export function repairPlan(input: Building): { building: Building; warnings: War
       roomIds.set(r.id, id);
       // the edges may have changed with tidying: per-edge lists only fit when the count stayed
       const same = pts.length === r.points?.length;
-      return [{ ...r, id, name: String(r.name ?? ""), area_id: r.area_id ?? null, points: pts, floor_material: r.floor_material ?? "wood", ...(same ? {} : { wall_heights: undefined, wall_thickness: undefined, wall_splits: undefined }) }];
+      return [{ ...r, id, name: String(r.name ?? ""), area_id: r.area_id ?? null, points: pts, floor_material: r.floor_material ?? "wood", ...(same ? {} : { wall_heights: undefined, wall_thickness: undefined, wall_aligns: undefined, wall_splits: undefined }) }];
     });
     if (dropped) warnings.push({ code: "rooms_skipped", floor: floor.name, n: dropped });
     let bad = 0;

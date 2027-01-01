@@ -260,3 +260,30 @@ export function snapCorners(corners: readonly Vec2[], targets: readonly Vec2[], 
   }
   return done.size ? out : null;
 }
+
+/**
+ * The same onto the outline of the outer walls: first onto its real corners (not the slight bends where two nearly
+ * straight walls meet), and a corner with none near straight onto the nearest wall.
+ */
+export function cornersOnOutline(corners: readonly Vec2[], outline: readonly Vec2[], reach: number): Vec2[] {
+  const n = outline.length;
+  const real = outline.filter((q, i) => {
+    const [p, r] = [outline[(i + n - 1) % n], outline[(i + 1) % n]];
+    const [a, b] = [Math.atan2(q[1] - p[1], q[0] - p[0]), Math.atan2(r[1] - q[1], r[0] - q[0])];
+    return Math.abs(Math.sin(a - b)) > 0.05;
+  });
+  const snapped = snapCorners(corners, real, reach) ?? corners;
+  return corners.map((c, i): Vec2 => {
+    if (snapped[i][0] !== c[0] || snapped[i][1] !== c[1]) return [snapped[i][0], snapped[i][1]];
+    let best: Vec2 = [c[0], c[1]];
+    let near = reach;
+    outline.forEach((p, k) => {
+      const d: Vec2 = [outline[(k + 1) % n][0] - p[0], outline[(k + 1) % n][1] - p[1]];
+      const t = Math.min(1, Math.max(0, ((c[0] - p[0]) * d[0] + (c[1] - p[1]) * d[1]) / (d[0] ** 2 + d[1] ** 2 || 1)));
+      const at: Vec2 = [p[0] + d[0] * t, p[1] + d[1] * t];
+      const off = Math.hypot(at[0] - c[0], at[1] - c[1]);
+      if (off < near) [best, near] = [at, off];
+    });
+    return best;
+  });
+}

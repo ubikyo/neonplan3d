@@ -65,6 +65,11 @@ export interface Room {
    * thickness. A wall two rooms share takes the thicker of their settings (D149).
    */
   wall_thickness?: (number | null)[];
+  /**
+   * Where the wall on each edge stands on its line, seen from this room (index = edge): on the room's side, centred,
+   * or on the far side; null = automatic (outer walls outside the line, shared walls centred on it).
+   */
+  wall_aligns?: (WallAlign | null)[];
   /** Colour of the room's side of each wall ("#rrggbb", aligned with the points; null = `wall_color`), shown in the homely styles. */
   wall_colors?: (string | null)[] | null;
   /** Colour of every wall of the room on its own side, unless the wall has its own (null = the style's white). */
@@ -462,12 +467,18 @@ export interface Floor {
 }
 
 /** A wall drawn on its own, from a to b along its centre line. */
+/** Where a wall stands on the line it was drawn with, seen from a room: inside it, centred, outside it. */
+export const WALL_ALIGNS = ["in", "center", "out"] as const;
+export type WallAlign = (typeof WALL_ALIGNS)[number];
+
 export interface FreeWall {
   id: string;
   a: Vec2;
   b: Vec2;
   /** Thickness in metres (null = the interior wall thickness of the settings). */
   thickness?: number | null;
+  /** The side of its line the wall stands on, seen from a to b with the plan upright; null = centred. */
+  align?: "left" | "right" | null;
   /** Height in metres (null = full floor height), e.g. a half-height wall or a counter. */
   height?: number | null;
   /** A sloping top (#834): the height at end a and at end b, straight in between; null = the plain height. */

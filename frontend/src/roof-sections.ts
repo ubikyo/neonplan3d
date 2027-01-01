@@ -273,6 +273,23 @@ export function headroomLines(b: RoofHolder, level: number, headroom: number): [
   return out;
 }
 
+/** A polygon whose edges move outwards by a distance of their own each (index = edge). */
+function offsetEdges(points: readonly Vec2[], ds: readonly number[]): Vec2[] {
+  const n = points.length;
+  const sign = polygonArea(points) >= 0 ? 1 : -1;
+  const out = (i: number): Vec2 => {
+    const d = unitOf([points[(i + 1) % n][0] - points[i][0], points[(i + 1) % n][1] - points[i][1]]);
+    return [d[1] * sign, -d[0] * sign];
+  };
+  return points.map((q, i) => {
+    const [n1, n2] = [out((i + n - 1) % n), out(i)];
+    const [d1, d2] = [ds[(i + n - 1) % n], ds[i]];
+    const det = n1[0] * n2[1] - n1[1] * n2[0];
+    if (Math.abs(det) < 1e-3) return [q[0] + n1[0] * d1, q[1] + n1[1] * d1];
+    return [q[0] + (d1 * n2[1] - d2 * n1[1]) / det, q[1] + (d2 * n1[0] - d1 * n2[0]) / det];
+  });
+}
+
 /** A polygon grown outwards by `d` (mitred corners); works for simple polygons either way round. */
 export function offsetPolygon(points: readonly Vec2[], d: number): Vec2[] {
   const n = points.length;
@@ -330,9 +347,9 @@ export function polygonBox(points: readonly Vec2[]): Pick<RoofSection, "x0" | "z
  * The outline of a floor's rooms at the outer wall faces: the exterior walls chained into a loop (the
  * largest one, for a house with a courtyard), grown by the wall thickness. Null without rooms, and null where the
  * walls do not close – a room with sides left open, a carport. With `open` such sides count like walls, so a garage
- * with its open shelter still has an outline (#1390).
+ * with its open shelter still has an outline (#1390). With `faces` walls with a thickness of their own count with it.
  */
-export function floorOutline(rooms: readonly Room[], free: readonly FreeWall[], exterior: number, interior: number, open = false): Vec2[] | null {
+export function floorOutline(rooms: readonly Room[], free: readonly FreeWall[], exterior: number, interior: number, open = false, faces = false): Vec2[] | null {
   const all = open ? rooms.map((r) => ({ ...r, wall_heights: undefined, wall_slopes: undefined })) : rooms;
   const walls = generateWalls(all, { exterior, interior }, free).walls.filter((w) => w.exterior && !w.free);
   if (!walls.length) return null;
@@ -372,7 +389,23 @@ export function floorOutline(rooms: readonly Room[], free: readonly FreeWall[], 
     const cross = (q[0] - p[0]) * (r[1] - q[1]) - (q[1] - p[1]) * (r[0] - q[0]);
     if (Math.abs(cross) > 1e-6) clean.push(q);
   }
-  return clean.length >= 3 ? offsetPolygon(clean, exterior) : null;
+  if (clean.length < 3) return null;
+  if (!faces && !walls.some((w) => w.aligned)) return offsetPolygon(clean, exterior);
+  // walls set to a side of their line: each edge goes out to the outer face of the walls on it
+  return offsetEdges(
+    clean,
+    clean.map((p, i) => {
+      const q = clean[(i + 1) % clean.length];
+      const u = unitOf([q[0] - p[0], q[1] - p[1]]);
+      const l = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      const on = walls.filter((w) => {
+        const [x, z] = [(w.a[0] + w.b[0]) / 2 - p[0], (w.a[1] + w.b[1]) / 2 - p[1]];
+        const t = x * u[0] + z * u[1];
+        return Math.abs(x * u[1] - z * u[0]) < 1e-3 && t > 0 && t < l;
+      });
+      return on.length ? Math.max(...on.map((w) => (faces || w.aligned ? w.right : exterior))) : exterior;
+    }),
+  );
 }
 
 /** The upper slope of a mansard roof in degrees when none is set (every mansard drawn before #1183). */

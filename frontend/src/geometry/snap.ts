@@ -2,8 +2,9 @@
 // turns to the nearest wall and the item sits flush with the wall face. Shared by the 2D editor and
 // furnishing in 3D.
 
-import type { Floor, Furniture, Vec2 } from "../model.ts";
+import type { Floor, Furniture, Room, Vec2 } from "../model.ts";
 import { furnitureFootprint, pointInPolygon, signedArea } from "../model.ts";
+import { alignSides, flipAlign } from "./walls.ts";
 
 /** Furniture closer than this to a wall snaps against it (metres). */
 export const WALL_SNAP = 0.25;
@@ -24,20 +25,42 @@ export function keepInRoom(floor: Floor, x0: number, z0: number, x: number, z: n
 
 /** An interior wall: another room has an edge along the edge a -> b of room `roomId` (overlapping by more than a few cm). */
 export function sharedEdge(floor: Floor, roomId: string, a: Vec2, b: Vec2): boolean {
+  return !!neighbourEdge(floor, roomId, a, b);
+}
+
+function neighbourEdge(floor: Floor, roomId: string, a: Vec2, b: Vec2): { room: Room; edge: number } | null {
   const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  if (len < 0.01) return false;
+  if (len < 0.01) return null;
   const u: Vec2 = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
   const off = (q: Vec2) => Math.abs(-(q[0] - a[0]) * u[1] + (q[1] - a[1]) * u[0]);
   const at = (q: Vec2) => (q[0] - a[0]) * u[0] + (q[1] - a[1]) * u[1];
-  return floor.rooms.some(
-    (r) =>
-      r.id !== roomId &&
-      r.points.some((p, k) => {
-        const q = r.points[(k + 1) % r.points.length];
-        if (off(p) > 0.02 || off(q) > 0.02) return false;
-        return Math.min(len, Math.max(at(p), at(q))) - Math.max(0, Math.min(at(p), at(q))) > 0.05;
-      }),
-  );
+  for (const r of floor.rooms) {
+    if (r.id === roomId) continue;
+    const edge = r.points.findIndex((p, k) => {
+      const q = r.points[(k + 1) % r.points.length];
+      if (off(p) > 0.02 || off(q) > 0.02) return false;
+      return Math.min(len, Math.max(at(p), at(q))) - Math.max(0, Math.min(at(p), at(q))) > 0.05;
+    });
+    if (edge >= 0) return { room: r, edge };
+  }
+  return null;
+}
+
+/** The house's wall thicknesses; a bare number is the interior one (the exterior walls count the same then). */
+export type WallSizes = number | { wall_interior: number; wall_exterior: number };
+
+/** How far the wall on a room's edge a -> b reaches into the room, for a wall whose side was set by hand; else null. */
+export function alignedFace(floor: Floor, room: Room, a: Vec2, b: Vec2, sizes: WallSizes): number | null {
+  // most plans set none: nothing to look up then
+  if (!floor.rooms.some((r) => r.wall_aligns)) return null;
+  const edge = room.points.findIndex((p, i) => p[0] === a[0] && p[1] === a[1] && room.points[(i + 1) % room.points.length][0] === b[0] && room.points[(i + 1) % room.points.length][1] === b[1]);
+  const next = neighbourEdge(floor, room.id, a, b);
+  const other = next?.room.wall_aligns?.[next.edge];
+  const align = room.wall_aligns?.[edge] ?? (other ? flipAlign(other) : null);
+  if (!align) return null;
+  const set = [room.wall_thickness?.[edge], next?.room.wall_thickness?.[next.edge]].filter((t): t is number => typeof t === "number" && t > 0);
+  const own = typeof sizes === "number" ? sizes : next ? sizes.wall_interior : sizes.wall_exterior;
+  return alignSides(align, set.length ? Math.max(...set) : own)[0];
 }
 
 /**
@@ -46,11 +69,12 @@ export function sharedEdge(floor: Floor, roomId: string, a: Vec2, b: Vec2): bool
  * sliding into it. Rooms are taken as their straight edges; the room is the one under the item's old centre.
  * `slack`: a wall holds a corner that stood at most this far behind it before (a piece just turned: more).
  */
-export function clampIntoRoom(floor: Floor, f: Pick<Furniture, "x" | "z" | "w" | "d" | "rotation">, x: number, z: number, wallInterior: number, slack = 0.05): [number, number] {
+export function clampIntoRoom(floor: Floor, f: Pick<Furniture, "x" | "z" | "w" | "d" | "rotation">, x: number, z: number, sizes: WallSizes, slack = 0.05): [number, number] {
   const room = floor.rooms.find((r) => r.points.length >= 3 && pointInPolygon([f.x, f.z], r.points));
   if (!room) return [x, z];
   const pts = room.points;
   const sgn = signedArea(pts) >= 0 ? 1 : -1;
+  const half = (typeof sizes === "number" ? sizes : sizes.wall_interior) / 2;
   const before = furnitureFootprint({ ...f } as Furniture);
   let nx = x;
   let nz = z;
@@ -64,7 +88,7 @@ export function clampIntoRoom(floor: Floor, f: Pick<Furniture, "x" | "z" | "w" |
       if (len < 0.05) continue;
       const u: Vec2 = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
       const n: Vec2 = [-u[1] * sgn, u[0] * sgn];
-      const face = sharedEdge(floor, room.id, a, b) ? wallInterior / 2 : 0;
+      const face = alignedFace(floor, room, a, b, sizes) ?? (sharedEdge(floor, room.id, a, b) ? half : 0);
       // only corners in front of this edge (along its length) are held by it
       let worst = 0;
       corners.forEach((c, k) => {
@@ -85,12 +109,12 @@ export function clampIntoRoom(floor: Floor, f: Pick<Furniture, "x" | "z" | "w" |
   return [round(nx), round(nz)];
 }
 
-export function snapToWall(floor: Floor, f: Furniture, wallInterior: number, reach = WALL_SNAP): { x: number; z: number; rotation: number } | null {
+export function snapToWall(floor: Floor, f: Furniture, sizes: WallSizes, reach = WALL_SNAP): { x: number; z: number; rotation: number } | null {
   const room = floor.rooms.find((r) => r.points.length >= 3 && pointInPolygon([f.x, f.z], r.points));
   if (!room) return null;
   const pts = room.points;
   const sgn = signedArea(pts) >= 0 ? 1 : -1;
-  const half = wallInterior / 2;
+  const half = (typeof sizes === "number" ? sizes : sizes.wall_interior) / 2;
   let best: { x: number; z: number; rotation: number; gap: number } | null = null;
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i];
@@ -113,7 +137,7 @@ export function snapToWall(floor: Floor, f: Furniture, wallInterior: number, rea
           return d0 < 0.02 && d1 < 0.02;
         }),
     );
-    const face = shared ? half : 0;
+    const face = alignedFace(floor, room, a, b, sizes) ?? (shared ? half : 0);
     const dist = (f.x - a[0]) * n[0] + (f.z - a[1]) * n[1] - face;
     // rotation that turns the back to the wall (front along n)
     const back = (Math.atan2(-n[0], n[1]) * 180) / Math.PI;

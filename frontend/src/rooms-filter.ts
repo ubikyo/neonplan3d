@@ -3,6 +3,7 @@
 // A wall the room shared with a hidden one keeps the thickness of an inner wall, and a door or window in it stays:
 // it is filed under the room shown (from that side its hinge and swing are the other way round).
 import { pointInPolygon, type Building, type Floor, type Opening, type Room, type Vec2 } from "./model.ts";
+import { flipAlign } from "./geometry/walls.ts";
 import { dormerParent, sectionFloor } from "./roof-sections.ts";
 
 /** How far (m) a point may lie off an edge and still be on it. */
@@ -59,18 +60,24 @@ export function roomsOnly(b: Building, ids: readonly string[]): Building {
     const cut = rooms.map((r) => {
       const n = r.points.length;
       const thick = Array.from({ length: n }, (_, i) => r.wall_thickness?.[i] ?? null);
+      const aligns = Array.from({ length: n }, (_, i) => r.wall_aligns?.[i] ?? null);
       let changed = false;
       for (let i = 0; i < n; i++) {
-        if (thick[i] !== null) continue;
         const a = r.points[i];
         const c = r.points[(i + 1) % n];
         const mid: Vec2 = [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2];
-        if (hidden.some((h) => onEdgeOf(mid, h.points) >= 0)) {
+        for (const h of hidden) {
+          const k = onEdgeOf(mid, h.points);
+          if (k < 0) continue;
+          // the side of the line its neighbour had set stays, seen from this room
+          const other = h.wall_aligns?.[k];
+          if (!aligns[i] && other) [aligns[i], changed] = [flipAlign(other), true];
+          if (thick[i] !== null) continue;
           thick[i] = inner;
           changed = true;
         }
       }
-      return changed ? { ...r, wall_thickness: thick } : r;
+      return changed ? { ...r, wall_thickness: thick, ...(aligns.some(Boolean) ? { wall_aligns: aligns } : {}) } : r;
     });
     const walls = (f.walls ?? []).filter((w) => inside((w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2));
     const keptWalls = new Set(walls.map((w) => w.id));

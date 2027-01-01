@@ -105,6 +105,10 @@ ROOM_SCHEMA = vol.Schema(
             [vol.Any(None, vol.All(vol.Coerce(float), vol.Range(min=0.02, max=1.5)))],
             vol.Length(max=MAX_POINTS),
         ),
+        # the side of its line the wall on each edge stands on, seen from the room (None = automatic)
+        vol.Optional("wall_aligns"): vol.Any(
+            None, vol.All([vol.Any(None, vol.In(["in", "center", "out"]))], vol.Length(max=MAX_POINTS))
+        ),
         # height of the wall on each edge (None = full floor height, 0 = no wall), aligned with the points;
         # a split edge may carry one height per part instead
         vol.Optional("wall_heights"): vol.All(
@@ -806,6 +810,8 @@ FREE_WALL_SCHEMA = vol.Schema(
         vol.Required("b"): _POINT,
         vol.Optional("thickness", default=None): vol.Any(None, vol.All(vol.Coerce(float), vol.Range(min=0.02, max=1))),
         vol.Optional("height", default=None): vol.Any(None, vol.All(vol.Coerce(float), vol.Range(min=0.05, max=20))),
+        # the side of its line the wall stands on, seen from a to b (None = centred)
+        vol.Optional("align"): vol.Any(None, vol.In(["left", "right"])),
         # a sloping top (#834): the height at end a and at end b (None = the plain height)
         vol.Optional("slope"): vol.Any(
             None,
